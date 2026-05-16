@@ -3,9 +3,12 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>木蘭詩（作者：佚名） 重組練習</title>
+    <title>木蘭詩</title>
     <script src="https://cdn.tailwindcss.com"></script>
     
+    <!-- 引入 SortableJS 實現拖曳排序功能 -->
+    <script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.2/Sortable.min.js"></script>
+
     <link href="https://cdn.jsdelivr.net/npm/gensen-rounded-web@1.0.1/css/gensen-rounded-tw.css" rel="stylesheet">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -67,6 +70,7 @@
             box-shadow: 0 4px 0 #e5e7eb;
             font-size: 1.35rem;
             margin: 6px;
+            /* 阻擋雙擊放大，讓點擊判斷更靈敏 (連點防護) */
             touch-action: manipulation;
         }
         .word-item:active {
@@ -100,7 +104,7 @@
             font-family: var(--main-font);
         }
         .drop-zone:empty::before {
-            content: '請點選下方詞語卡片，排列成通順的文句';
+            content: '請點選上方詞語卡片，排列成通順的文句';
             color: #94a3b8;
             font-size: 1.1rem;
             width: 100%;
@@ -118,6 +122,17 @@
             border-color: var(--error-color);
             border-style: solid;
             animation: shake 0.5s cubic-bezier(.36,.07,.19,.97) both;
+        }
+
+        /* SortableJS drag classes */
+        .sortable-ghost {
+            opacity: 0.4;
+            background-color: #f3f4f6;
+            border-color: #9ca3af;
+        }
+        .sortable-drag {
+            cursor: grabbing !important;
+            opacity: 0.9;
         }
 
         @keyframes shake {
@@ -308,6 +323,9 @@
             }
         ];
 
+        // 用於判斷目前是否正在拖曳，防止放開滑鼠/手指時誤觸點擊事件
+        window.isDraggingItem = false;
+        
         let completedCount = 0;
         const totalCount = exercises.length;
         const synth = window.speechSynthesis;
@@ -315,7 +333,9 @@
         // --- FUNCTIONS ---
 
         function speak(text, lang = 'zh-TW', rate = 0.90) {
-            if (!text) return;
+            // 🛡️ 語音引擎相容性與空字串防護
+            if (!text || !synth) return; 
+            
             synth.cancel();
 
             // 針對語音進行修正
@@ -365,7 +385,7 @@
                 const shuffledWords = [...ex.chunks].sort(() => Math.random() - 0.5);
 
                 card.innerHTML = `
-                    <div class="mb-4 flex items-center gap-3">
+                    <div class="mb-4 flex items-center gap-4">
                         <span class="flex items-center justify-center w-10 h-10 rounded-full bg-emerald-100 text-emerald-700 font-bold text-lg border-2 border-emerald-200">${ex.id.replace('q', '')}</span>
                         <h2 class="text-xl font-bold text-gray-700 tracking-wide">${ex.label}</h2>
                     </div>
@@ -391,6 +411,43 @@
                 `;
 
                 container.appendChild(card);
+
+                // 畫面渲染完成後，為每一個「作答區」初始化拖曳排序功能 (SortableJS)
+                const zone = document.getElementById(`zone-${ex.id}`);
+                
+                new Sortable(zone, {
+                    animation: 150,           // 拖曳時的動畫效果速度
+                    ghostClass: 'sortable-ghost', // 拖曳時下方佔位符的 CSS class
+                    dragClass: 'sortable-drag',   // 正在被拖曳元素的 CSS class
+                    delay: 150,               // 觸控裝置需長按 150 毫秒才能拖曳 (防止誤觸與干擾滑動)
+                    delayOnTouchOnly: true,   // 滑鼠可直接拖曳，僅觸控裝置需要延遲
+
+                    // 開始拖曳時的事件
+                    onStart: function (evt) {
+                        // 標記全域變數為拖曳中，這樣就能有效防止放開時觸發 click 事件
+                        window.isDraggingItem = true;
+                    },
+                    
+                    // 結束拖曳時的事件
+                    onEnd: function (evt) {
+                        // 清除視覺狀態、準備重新檢查等
+                        const feedbackEl = card.querySelector('.feedback');
+                        feedbackEl.textContent = '';
+                        zone.classList.remove('correct', 'incorrect');
+                        
+                        // 如果這題原本已經答對，但現在被拖曳改變了順序，就要取消它的完成狀態並扣除進度
+                        if (zone.dataset.completed) {
+                            delete zone.dataset.completed;
+                            updateProgress(-1);
+                        }
+
+                        // 🛡️ 拖曳狀態卡死防護：
+                        // 稍微延遲解除拖曳狀態 (100毫秒)。
+                        setTimeout(() => { 
+                            window.isDraggingItem = false; 
+                        }, 100);
+                    }
+                });
             });
         }
 
@@ -400,6 +457,9 @@
 
             // 1. Word Item Click (Chinese blocks)
             if (target.classList.contains('word-item')) {
+                // 🛡️ 拖曳防誤觸判斷：如果系統判定目前正在拖曳中，則取消點擊動作
+                if (window.isDraggingItem) return;
+
                 const card = target.closest('.exercise-card');
                 if (!card) return;
                 const exId = card.dataset.id;
